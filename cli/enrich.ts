@@ -79,33 +79,55 @@ export interface GitHubWriter {
 
 /**
  * Writes the accepted proposals for the ticket of `context` as conventions;
- * returns the lines to report. Writes nothing for an empty acceptance, and
- * refuses a cause tracing did not find or a kind outside the six.
+ * returns the lines to report. Everything is checked before anything is
+ * written: it refuses a cause tracing did not find, a kind outside the six or
+ * other than the one already set, and an issue not in `issues` (the repo's).
+ * What is already set is not written again, so a run that failed halfway can
+ * be repeated.
  */
-export async function applyAccepted(context: EnrichContext, accepted: Accepted, writer: GitHubWriter): Promise<string[]> {
+export async function applyAccepted(context: EnrichContext, accepted: Accepted, writer: GitHubWriter, issues: ReadonlySet<number>): Promise<string[]> {
   if (accepted.kind !== undefined && !KINDS.includes(accepted.kind)) throw new Error(`kind must be one of ${KINDS.join(", ")}`);
-  const candidates = new Set(context.candidates.flatMap((candidate) => [candidate.ticket, `#${String(candidate.pullRequest)}`]));
+  if (accepted.kind !== undefined && context.kind !== "unknown" && context.kind !== accepted.kind) {
+    throw new Error(context.kind === "conflicting" ? `${context.ticket} has several kind:* labels: remove the wrong ones on GitHub` : `${context.ticket} is already labelled kind:${context.kind}`);
+  }
+  const candidates = new Set(context.candidates.map((candidate) => candidate.ticket));
   if (accepted.causedBy !== undefined && !candidates.has(`#${String(accepted.causedBy)}`) && !candidates.has(`PR #${String(accepted.causedBy)}`)) {
     throw new Error(`#${String(accepted.causedBy)} is not a cause tracing found for ${context.ticket}`);
   }
   if (accepted.closes && !context.unlinkedPullRequests.includes(accepted.closes.pullRequest)) {
     throw new Error(`PR #${String(accepted.closes.pullRequest)} is not an unlinked PR of ${context.ticket}`);
   }
+  if (accepted.causedBy !== undefined && context.issue === undefined) throw new Error(`${context.ticket} has no issue to write caused-by on`);
+  if (accepted.closes && !issues.has(accepted.closes.issue)) throw new Error(`#${String(accepted.closes.issue)} is not an issue of this repo`);
+
   const target = context.issue ?? context.pullRequests[0];
   const lines: string[] = [];
-  if (accepted.kind !== undefined && target !== undefined) {
-    await writer.addLabel(target, `kind:${accepted.kind}`);
-    lines.push(`#${String(target)}: labelled kind:${accepted.kind}`);
-  }
-  if (accepted.causedBy !== undefined) {
-    if (context.issue === undefined) throw new Error(`${context.ticket} has no issue to write caused-by on`);
-    await writer.comment(context.issue, `caused-by: #${String(accepted.causedBy)}`);
-    await writer.addLabel(context.issue, REGRESSION_LABEL);
-    lines.push(`#${String(context.issue)}: caused-by: #${String(accepted.causedBy)}, labelled ${REGRESSION_LABEL}`);
-  }
-  if (accepted.closes) {
-    await writer.appendToPullRequestBody(accepted.closes.pullRequest, `Closes #${String(accepted.closes.issue)}`);
-    lines.push(`PR #${String(accepted.closes.pullRequest)}: Closes #${String(accepted.closes.issue)}`);
+  try {
+    if (accepted.kind !== undefined && target !== undefined) {
+      if (context.kind === accepted.kind) lines.push(`#${String(target)}: already kind:${accepted.kind}`);
+      else {
+        await writer.addLabel(target, `kind:${accepted.kind}`);
+        lines.push(`#${String(target)}: labelled kind:${accepted.kind}`);
+      }
+    }
+    if (accepted.causedBy !== undefined && context.issue !== undefined) {
+      const cause = `caused-by: #${String(accepted.causedBy)}`;
+      if (context.declaredCauses.includes(accepted.causedBy)) lines.push(`#${String(context.issue)}: already ${cause}`);
+      else {
+        // The label first: a cause is only read on a labelled issue, so a comment left without it would be written again.
+        await writer.addLabel(context.issue, REGRESSION_LABEL);
+        lines.push(`#${String(context.issue)}: labelled ${REGRESSION_LABEL}`);
+        await writer.comment(context.issue, cause);
+        lines.push(`#${String(context.issue)}: ${cause}`);
+      }
+    }
+    if (accepted.closes) {
+      await writer.appendToPullRequestBody(accepted.closes.pullRequest, `Closes #${String(accepted.closes.issue)}`);
+      lines.push(`PR #${String(accepted.closes.pullRequest)}: Closes #${String(accepted.closes.issue)}`);
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\n${lines.length > 0 ? `Done before that:\n${lines.join("\n")}` : "Nothing was written."}`, { cause: error });
   }
   if (lines.length === 0) lines.push("nothing accepted: nothing written");
   return lines;
@@ -131,6 +153,8 @@ export function ghWriter(options: { cwd: string; repo?: string | undefined }): G
     },
     async appendToPullRequestBody(pullRequest, text) {
       const body = (JSON.parse(await gh(["pr", "view", String(pullRequest), "--json", "body"])) as { body: string }).body;
+      // Added by a run that failed after it, or by hand.
+      if (body.split("\n").some((line) => line.trim() === text)) return;
       await gh(["pr", "edit", String(pullRequest), "--body", `${body.trimEnd()}\n\n${text}\n`]);
     },
   };

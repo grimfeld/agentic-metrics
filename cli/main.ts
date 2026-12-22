@@ -295,6 +295,7 @@ async function enrichApplyCommand(args: string[], deps: Dependencies, stdout: (t
       closes: closes ? { pullRequest: Number(closes[1]), issue: Number(closes[2]) } : undefined,
     },
     deps.writer ?? ghWriter({ cwd: deps.cwd, repo: values.repo }),
+    new Set(data.issues.map((issue) => issue.number)),
   );
   stdout(`${lines.join("\n")}\n`);
 }
