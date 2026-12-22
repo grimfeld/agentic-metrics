@@ -40,7 +40,7 @@ export interface Gap {
   tickets?: number;
   /** Those tickets (`#104`, `PR #136`), in delivery order. Absent from an anonymized dataset. */
   ticketIds?: string[];
-  /** For a gap of one device's sessions: that device's random id, or `unknown` for records that don't name one. */
+  /** For a gap of one device's sessions: that device's random id, or `unknown` for records that don't name one. Absent from an anonymized dataset. */
   device?: string;
   /** For the cloud sessions gap: the sessions to teleport. Absent from an anonymized dataset. */
   teleport?: string[];
@@ -373,15 +373,50 @@ export function findGaps({ work, data, config, checkout, inferred, blame }: GapI
   return gaps.sort((a, b) => rank(b) - rank(a));
 }
 
-/** Gaps as an anonymized dataset keeps them: counts, no ticket ids. */
+/**
+ * What an anonymized dataset says for the gaps whose words quote the repo: a
+ * label, a branch prefix or a workflow's name can name the repo or client, and
+ * a ticket or session id links to it. A new gap that quotes any needs its entry.
+ */
+const ANONYMOUS_WORDS: Record<string, Partial<Pick<Gap, "cause" | "fix">>> = {
+  "inferred-readyLabel": {
+    cause: `The label that marks an issue ready was inferred from the history. It is used until ${CONFIG_FILE} sets readyLabel.`,
+    fix: { kind: "command", command: `${INIT} (writes "readyLabel" to ${CONFIG_FILE})` },
+  },
+  "inferred-branchRegex": {
+    cause: `The pattern that finds an issue number in a branch name was inferred from the history. It is used until ${CONFIG_FILE} sets branchRegex.`,
+    fix: { kind: "command", command: `${INIT} (writes "branchRegex" to ${CONFIG_FILE})` },
+  },
+  "inferred-bugLabel": {
+    cause: `The label that marks a bug was inferred from the history. It is used until ${CONFIG_FILE} sets bugLabel.`,
+    fix: { kind: "command", command: `${INIT} (writes "bugLabel" to ${CONFIG_FILE})` },
+  },
+  "not-labelled-ready": {
+    cause: "Tickets whose issue never got the ready label: their lead time starts when the issue was created.",
+    fix: { kind: "convention", text: `Add the ready label to an issue when it is ready to work on, or set "readyLabel" in ${CONFIG_FILE} to the label you already use.` },
+  },
+  "ci-workflow-not-found": { cause: "The configured ciWorkflow has no run: first-run CI results are unknown." },
+  "ci-workflow-guessed": {
+    cause: "The main CI workflow was guessed as the one that ran on the most PRs.",
+    fix: { kind: "config", text: `Set "ciWorkflow" in ${CONFIG_FILE} to the workflow that is the main check.` },
+  },
+  enrichable: { fix: { kind: "command", command: "/agentic-metrics:enrich #N, in Claude Code, for each ticket doctor lists" } },
+  "cloud-sessions": { fix: { kind: "command", command: "claude --teleport <session id>, for each of the repo's cloud sessions (run doctor where the repo is not anonymized)" } },
+};
+
+/** Gaps as an anonymized dataset keeps them: counts, and no ticket, session, device, label, branch or workflow. */
 export function anonymizeGaps(gaps: Gap[]): Gap[] {
   return gaps.map((gap) => {
-    const kept = { ...gap };
+    const kept = { ...gap, ...ANONYMOUS_WORDS[gap.id] };
     delete kept.ticketIds;
     delete kept.teleport;
-    // A cloud session's id is no ticket, but it is a link into the account that ran it.
-    if (kept.id === "enrichable") kept.fix = { kind: "command", command: "/agentic-metrics:enrich #N, in Claude Code, for each ticket doctor lists" };
-    if (kept.id === "cloud-sessions") kept.fix = { kind: "command", command: "claude --teleport <session id>, for each of the repo's cloud sessions (run doctor where the repo is not anonymized)" };
+    delete kept.device;
+    // The same device's id is in a public repo's records and dataset: it would link the two.
+    if (gap.device !== undefined && gap.device !== "unknown" && kept.fix.kind === "command") {
+      const unnamed = (text: string) => text.replaceAll(`device ${String(gap.device)}`, "another device");
+      kept.cause = unnamed(kept.cause);
+      kept.fix = { kind: "command", command: unnamed(kept.fix.command) };
+    }
     return kept;
   });
 }

@@ -175,6 +175,27 @@ describe("gaps", () => {
     assert.doesNotMatch(JSON.stringify(all), /#1\d\d|lifeline|https?:/);
   });
 
+  it("quotes nothing of an anonymized repo: no label, branch prefix, workflow or device", () => {
+    const session = { sessionId: "record:aa", recorded: { device: "0a1b2c3d", cloud: false } };
+    const ticket = { id: "#1", issue: { number: 1, labelled: [], labels: [] }, sessions: [session], pullRequests: [{ commits: [], labels: [], closes: [1], filesComplete: true }], batchCommits: [] };
+    const input = (ciWorkflow: string | undefined, mainWorkflow: string | undefined) => ({
+      work: { tickets: [ticket], transcripts: { sessions: 1, orchestration: [] }, ci: { mainWorkflow } } as unknown as LinkedWork,
+      data: { actionRuns: [], regressions: [] } as unknown as GitHubData,
+      config: { ...readConfig(cwd), readyLabel: "acme-go", ciWorkflow },
+      checkout: undefined,
+      inferred: { usesIssues: true, readyLabel: "acme-go", branchRegex: "acme-(\\d+)", bugLabel: "acme defect" },
+    });
+    for (const [configured, main] of [[undefined, ".github/workflows/acme.yml"], ["acme.yml", undefined]] as const) {
+      const all = findGaps(input(configured, main));
+      const anonymized = anonymizeGaps(all);
+
+      assert.match(JSON.stringify(all), /acme/);
+      assert.deepEqual(anonymized.map((gap) => gap.id), all.map((gap) => gap.id));
+      assert.doesNotMatch(JSON.stringify(anonymized), /acme|0a1b2c3d|#1\b/);
+      assert.match(find(anonymized, "device-transcripts")?.cause ?? "", /^1 session from another device/);
+    }
+  });
+
   it("reads a dataset written before gaps as having none", async () => {
     await gaps("lifeline");
     const file = join(cwd, "datasets/grimfeld/lifeline.json");
@@ -193,7 +214,7 @@ describe("gaps: devices", () => {
   const transcript = { sessionId: "s1", agentId: undefined, humanMessages: [], spawns: [], responses: [] } as unknown as Session;
 
   function devices(tickets: { id: string; sessions: Session[] }[], orchestration: Session[] = []) {
-    const work = { tickets: tickets.map((ticket) => ({ ...ticket, pullRequests: [] })), transcripts: { sessions: 0, orchestration }, ci: { mainWorkflow: "check.yml" } } as unknown as LinkedWork;
+    const work = { tickets: tickets.map((ticket) => ({ ...ticket, pullRequests: [], batchCommits: [] })), transcripts: { sessions: 0, orchestration }, ci: { mainWorkflow: "check.yml" } } as unknown as LinkedWork;
     const data = { actionRuns: [{ createdAt: new Date(), conclusion: "success" }], regressions: [{}] } as unknown as GitHubData;
     return findGaps({ work, data, config: readConfig(cwd), checkout: undefined }).filter((gap) => gap.id === "device-transcripts");
   }
