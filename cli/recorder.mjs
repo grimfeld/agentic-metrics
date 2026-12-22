@@ -291,7 +291,8 @@ export function tokensOf(transcriptPath, agentId) {
     const message = parsed?.message;
     const usage = message?.usage;
     if (parsed?.type !== "assistant" || typeof message?.id !== "string" || typeof message.model !== "string" || message.model === "<synthetic>" || !usage) continue;
-    responses.set(message.id, { model: message.model, usage });
+    // The trailer goes into a shell command: only characters that mean nothing there, and that `collect` reads.
+    responses.set(message.id, { model: message.model.replace(/[^\w.@:-]/g, "_") || "unknown", usage });
   }
   const count = (value) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
   const byModel = new Map();

@@ -283,6 +283,14 @@ describe("recorder: v2 tokens and skills", () => {
     assert.equal(record(out?.command)?.[10], "claude-haiku-5-5:7/1/10/20/5,claude-opus-5-5:150/17/20/40/10");
   });
 
+  it("puts no shell syntax from a transcript's model name into the command", () => {
+    const path = join(configDir, "odd.jsonl");
+    writeFileSync(path, JSON.stringify({ type: "assistant", message: { id: "m1", model: 'x$(touch y)`z`"', usage: { input_tokens: 1 } } }));
+    const out = rewritten("18:00", 'git commit -m "x"', { transcript_path: path });
+
+    assert.equal(record(out?.command)?.[10], "x__touch_y__z__:1/0/0/0/0");
+  });
+
   it("leaves the tokens out when the transcript can't be read, and still writes the record", () => {
     const out = rewritten("18:00", 'git commit -m "x"', { transcript_path: join(configDir, "missing.jsonl") });
 
