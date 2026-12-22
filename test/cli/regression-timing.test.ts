@@ -28,7 +28,7 @@ describe("regression timing", () => {
 
   it("times a fixed one from opening to closing, and keeps inferred ones apart", () => {
     const cause = ticket("#1", 1);
-    const by = { createdAt: day(5), mergedAt: day(6) } as PullRequest;
+    const by = { createdAt: day(5), mergedAt: day(6), closes: [] as number[] } as PullRequest;
     const value = regressionTiming.compute(
       work([cause], [{ number: 9, causedBy: [1], fixed: true, createdAt: day(2), closedAt: day(4) }], [{ cause, how: "revert", by, at: day(6) }]),
     ).value;
@@ -36,6 +36,28 @@ describe("regression timing", () => {
 
     assert.deepEqual(value.declared.fixed, { p50Hours: 48, p90Hours: 48, regressions: 1 });
     assert.deepEqual(value.inferred, { found: { p50Hours: 96, p90Hours: 96, regressions: 1 }, fixed: { p50Hours: 24, p90Hours: 24, regressions: 1 }, open: 0 });
+  });
+
+  it("times one both declared and inferred as declared only", () => {
+    const cause = ticket("#1", 1);
+    const by = { createdAt: day(5), mergedAt: day(6), closes: [9] } as unknown as PullRequest;
+    const value = regressionTiming.compute(
+      work([cause], [{ number: 9, causedBy: [1], fixed: true, createdAt: day(2), closedAt: day(6) }], [{ cause, how: "revert", by, at: day(6) }]),
+    ).value;
+    assert.ok(value !== "unknown");
+
+    assert.deepEqual(value.inferred, { open: 0 });
+    assert.deepEqual(value.perRegression?.map(({ kind }) => kind), ["declared"]);
+  });
+
+  it("never compares an inferred time with declared ones: its figure is the declared one, or unknown", () => {
+    const by = { createdAt: day(5), mergedAt: day(6), closes: [] as number[] } as unknown as PullRequest;
+    const cause = ticket("#1", 1);
+    const value = regressionTiming.compute(work([cause], [], [{ cause, how: "revert", by, at: day(6) }])).value;
+    assert.ok(value !== "unknown");
+
+    assert.ok(value.inferred.found);
+    assert.ok(Number.isNaN(regressionTiming.figure?.of(value)));
   });
 });
 

@@ -4,6 +4,7 @@
 import type { Ticket } from "../linker.ts";
 import type { Metric } from "./metric.ts";
 import { UNKNOWN } from "./metric.ts";
+import { alsoDeclared } from "./regression-rate.ts";
 import { formatDuration, hoursBetween, percentile, plural } from "./stats.ts";
 
 export interface Timing {
@@ -53,8 +54,9 @@ export const regressionTiming: Metric<RegressionTiming> = {
     });
     // Inferred: from the cause's delivery to the reverting or fixing PR's opening; from its opening to its merge.
     const ours = new Set(tickets);
+    // One also declared is timed as declared only, as the regression rate counts it.
     const inferred = (inferredRegressions ?? [])
-      .filter(({ cause }) => ours.has(cause))
+      .filter((found) => ours.has(found.cause) && !alsoDeclared(found, regressions, byNumber))
       .map(({ cause, by }) => ({ ticket: cause, found: by.createdAt >= cause.doneAt ? hoursBetween(cause.doneAt, by.createdAt) : undefined, fixed: hoursBetween(by.createdAt, by.mergedAt), open: false }));
     const order = new Map(tickets.map((ticket, index) => [ticket, index]));
     const row = (kind: "declared" | "inferred") => (entry: (typeof declared)[number]) => ({
@@ -81,7 +83,8 @@ export const regressionTiming: Metric<RegressionTiming> = {
 
   anonymize: ({ declared, inferred }) => ({ declared, inferred }),
 
-  figure: { label: "found p50", of: ({ declared, inferred }) => (declared.found ?? inferred.found)?.p50Hours ?? Number.NaN, format: formatDuration },
+  // Declared only: falling back to the inferred one would mix the two along a trend.
+  figure: { label: "declared, found p50", of: ({ declared }) => declared.found?.p50Hours ?? Number.NaN, format: formatDuration },
 
   section({ declared, inferred }) {
     const line = (what: string, t: Timing) => {
@@ -107,7 +110,7 @@ export const regressionTiming: Metric<RegressionTiming> = {
 
   methodology: {
     definition:
-      "For a <strong>declared</strong> regression: <em>found</em> is the time from the delivery of the ticket it names (the latest, when it names several) to its issue's opening; <em>fixed</em>, from its opening to its closing as completed. For an <strong>inferred</strong> one (see Regression rate): found is the time from the cause's delivery to the opening of the PR that reverted or fixed it; fixed, from that PR's opening to its merge. Each as the median (p50) and 90th percentile (p90, nearest rank), the two kinds apart.",
+      "For a <strong>declared</strong> regression: <em>found</em> is the time from the delivery of the ticket it names (the latest, when it names several) to its issue's opening; <em>fixed</em>, from its opening to its closing as completed. For an <strong>inferred</strong> one (see Regression rate): found is the time from the cause's delivery to the opening of the PR that reverted or fixed it; fixed, from that PR's opening to its merge. Each as the median (p50) and 90th percentile (p90, nearest rank), the two kinds apart; one both declared and inferred is timed as declared only. The figure compared over months, autonomy levels and kinds of change is the declared found time, unknown where no regression was declared.",
     limits:
       "An issue opened before the ticket it names was delivered (written ahead, or naming the wrong ticket) has no found time. A regression closed as not planned is not fixed. Recent regressions have had less time to be fixed, so the fix time reads low while some are still open.",
   },

@@ -1,3 +1,5 @@
+import type { RegressionIssue } from "../github/load.ts";
+import type { InferredRegression } from "../inferred-regressions.ts";
 import type { Ticket } from "../linker.ts";
 import type { Metric } from "./metric.ts";
 import { UNKNOWN } from "./metric.ts";
@@ -28,6 +30,11 @@ export interface RegressionRate {
     /** Per ticket, the PRs that reverted or fixed it, and how each was found. Absent once anonymized. */
     perTicket?: { ticket: string; by: { pr: number; how: "revert" | "blame" }[] }[];
   };
+}
+
+/** Whether an inferred regression is one already declared: `by`, the PR that reverted or fixed it, closes an issue naming `cause`. */
+export function alsoDeclared({ cause, by }: InferredRegression, regressions: readonly RegressionIssue[], byNumber: ReadonlyMap<number, Ticket>): boolean {
+  return regressions.some((bug) => by.closes.includes(bug.number) && bug.causedBy.some((number) => byNumber.get(number) === cause));
 }
 
 export const regressionRate: Metric<RegressionRate> = {
@@ -63,9 +70,7 @@ export const regressionRate: Metric<RegressionRate> = {
 
     // Inferred ones, over these tickets, unless a declared regression is the same one: its issue closed by the reverting or fixing PR.
     const ours = new Set(tickets);
-    const declaredSame = (cause: Ticket, by: { closes: number[] }) =>
-      regressions.some((bug) => by.closes.includes(bug.number) && bug.causedBy.some((number) => byNumber.get(number) === cause));
-    const inferred = (inferredRegressions ?? []).filter(({ cause, by }) => ours.has(cause) && !declaredSame(cause, by));
+    const inferred = (inferredRegressions ?? []).filter((found) => ours.has(found.cause) && !alsoDeclared(found, regressions, byNumber));
     const inferredPerTicket = tickets.flatMap((ticket) => {
       const found = inferred.filter(({ cause }) => cause === ticket).map(({ by, how }) => ({ pr: by.number, how }));
       return found.length ? [{ ticket: ticket.id, by: found }] : [];
