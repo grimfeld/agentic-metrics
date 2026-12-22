@@ -29,23 +29,34 @@ export interface InferredRegression {
 }
 
 const REVERT_TITLE = /^revert\b/i;
-const REVERTS_PR = /^Reverts (?:[\w.-]+\/[\w.-]+)?#(\d+)\b/m;
+const REVERTS_PR = /^Reverts ([\w.-]+\/[\w.-]+)?#(\d+)\b/m;
 
-/** The regressions reverts show: one per reverted ticket and reverting PR. */
-export function revertRegressions(work: LinkedWork): InferredRegression[] {
+/** Every inferred regression, once: a PR that reverts work is read from its revert, not from blame too. */
+export function mergeInferred(reverts: readonly InferredRegression[], blamed: readonly InferredRegression[]): InferredRegression[] {
+  const reverting = new Set(reverts.map(({ by }) => by));
+  return [...reverts, ...blamed.filter(({ by }) => !reverting.has(by))];
+}
+
+/** The regressions reverts show in `repo` (`owner/name`): one per reverted ticket and reverting PR. */
+export function revertRegressions(work: LinkedWork, repo: string): InferredRegression[] {
   const prs = [...new Set([...work.pullRequests, ...work.tickets.flatMap((ticket) => ticket.pullRequests)])];
   const ticketOfPr = new Map<number, Ticket>();
   for (const ticket of work.tickets) for (const pr of ticket.pullRequests) ticketOfPr.set(pr.number, ticket);
   const prOfCommit = new Map<string, PullRequest>();
-  for (const pr of prs) for (const commit of pr.commits) if (commit.oid !== "") prOfCommit.set(commit.oid, pr);
+  for (const pr of prs) {
+    for (const commit of pr.commits) if (commit.oid !== "") prOfCommit.set(commit.oid, pr);
+    // What `git revert` names after a squash: the commit the merge made.
+    if (pr.mergeCommitOid) prOfCommit.set(pr.mergeCommitOid, pr);
+  }
   const commitPr = (sha: string) => prOfCommit.get(sha) ?? [...prOfCommit].find(([oid]) => oid.startsWith(sha))?.[1];
 
   const found: InferredRegression[] = [];
   const seen = new Set<string>();
   for (const by of [...prs].sort((a, b) => a.mergedAt.getTime() - b.mergedAt.getTime())) {
     const reverted = new Set<PullRequest>();
-    const named = REVERTS_PR.exec(by.body)?.[1];
-    if (named !== undefined) {
+    const [, inRepo, named] = REVERTS_PR.exec(by.body) ?? [];
+    // Another repo's PR has the number of one of ours only by chance.
+    if (named !== undefined && (inRepo === undefined || inRepo.toLowerCase() === repo.toLowerCase())) {
       const pr = prs.find((candidate) => candidate.number === Number(named));
       if (pr) reverted.add(pr);
     }
@@ -105,7 +116,8 @@ export function blameRegressions(work: LinkedWork, issues: readonly Issue[], opt
     if (!fix.mergeCommitOid || !isBugFix(fix, issueMap, options.bugLabel)) continue;
     let diff: string;
     try {
-      diff = git(["diff", "--no-color", "--no-ext-diff", "-U0", `${fix.mergeCommitOid}^1`, fix.mergeCommitOid]);
+      // The user's own diff settings would change the paths `oldHunks` reads.
+      diff = git(["-c", "core.quotePath=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-color", "--no-ext-diff", "-U0", `${fix.mergeCommitOid}^1`, fix.mergeCommitOid]);
     } catch {
       continue; // The clone does not hold this merge commit.
     }
@@ -137,17 +149,31 @@ export function blameRegressions(work: LinkedWork, issues: readonly Issue[], opt
 function oldHunks(diff: string): { file: string; start: number; count: number }[] {
   const hunks: { file: string; start: number; count: number }[] = [];
   let file: string | undefined;
+  /** Lines of the current hunk still to come: a deleted line `-- a/x` reads `--- a/x` there, and names no file. */
+  let content = 0;
   for (const line of diff.split("\n")) {
-    const from = /^--- (?:a\/(.*)|\/dev\/null)$/.exec(line);
-    if (from) {
-      file = from[1];
+    if (content > 0) {
+      if (line.startsWith("-") || line.startsWith("+")) content--;
       continue;
     }
-    const hunk = /^@@ -(\d+)(?:,(\d+))? \+/.exec(line);
-    if (hunk && file !== undefined) {
-      const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
-      if (count > 0) hunks.push({ file, start: Number(hunk[1]), count });
+    if (line.startsWith("--- ")) {
+      file = oldPath(line.slice(4));
+      continue;
     }
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (!hunk) continue;
+    const count = Number(hunk[2] ?? 1);
+    content = count + Number(hunk[3] ?? 1);
+    if (count > 0 && file !== undefined) hunks.push({ file, start: Number(hunk[1]), count });
   }
   return hunks;
+}
+
+const ESCAPES: Record<string, string> = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
+
+/** The path a diff's `---` line names; undefined for a new file. Git quotes one with a tab, a quote or a backslash, and ends one with a space with a tab. */
+function oldPath(text: string): string | undefined {
+  const quoted = /^"(.*)"$/.exec(text)?.[1];
+  const path = quoted === undefined ? text.replace(/\t$/, "") : quoted.replace(/\\([0-7]{3}|.)/g, (_, code: string) => (/^\d/.test(code) ? String.fromCharCode(parseInt(code, 8)) : (ESCAPES[code] ?? code)));
+  return path.startsWith("a/") ? path.slice(2) : undefined;
 }
