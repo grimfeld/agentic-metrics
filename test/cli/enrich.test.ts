@@ -1,10 +1,10 @@
 // On-demand enrichment: the context the skill reads, and writing only what was accepted.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { applyAccepted, type EnrichContext, type GitHubWriter } from "../../cli/enrich.ts";
+import { delimiter, join } from "node:path";
+import { applyAccepted, ghWriter, type EnrichContext, type GitHubWriter } from "../../cli/enrich.ts";
 import { main } from "../../cli/main.ts";
 import { fixtureSource } from "../../cli/github/source.ts";
 
@@ -59,6 +59,28 @@ describe("enrich: applying", () => {
     await assert.rejects(applyAccepted(unlinked, { closes: { pullRequest: 999, issue: 104 } }, writer));
 
     assert.deepEqual(writes, ["body #136 Closes #104"]);
+  });
+});
+
+describe("enrich: the repo written to", () => {
+  it("is the one --repo names, not the one of the working directory", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "am-gh-"));
+    const { PATH } = process.env;
+    try {
+      // A `gh` that notes the repo it was pointed at.
+      writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$GH_REPO $1 $2" >> "${join(dir, "log")}"\necho '{"body":""}'\n`);
+      chmodSync(join(dir, "gh"), 0o755);
+      process.env["PATH"] = `${dir}${delimiter}${PATH ?? ""}`;
+      const writer = ghWriter({ cwd: dir, repo: "o/other" });
+      await writer.addLabel(1, "kind:fix");
+      await writer.comment(1, "caused-by: #2");
+      await writer.appendToPullRequestBody(3, "Closes #1");
+
+      assert.deepEqual(readFileSync(join(dir, "log"), "utf8").trim().split("\n"), ["o/other api -X", "o/other issue comment", "o/other pr view", "o/other pr edit"]);
+    } finally {
+      process.env["PATH"] = PATH;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

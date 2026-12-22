@@ -113,9 +113,14 @@ export async function applyAccepted(context: EnrichContext, accepted: Accepted, 
 
 const run = promisify(execFile);
 
-/** `GitHubWriter` through the `gh` CLI, for the repo `gh` resolves from `cwd`. */
-export function ghWriter(cwd: string): GitHubWriter {
-  const gh = async (args: string[]) => (await run("gh", args, { cwd })).stdout;
+/**
+ * `GitHubWriter` through the `gh` CLI. As in `ghSource`, so that what is read
+ * and what is written are one repo: `repo` is `owner/name`; without it, `gh`
+ * resolves the repo from `cwd`.
+ */
+export function ghWriter(options: { cwd: string; repo?: string | undefined }): GitHubWriter {
+  const env = options.repo ? { ...process.env, GH_REPO: options.repo } : process.env;
+  const gh = async (args: string[]) => (await run("gh", args, { cwd: options.cwd, env })).stdout;
   return {
     // The issues endpoint labels issues and PRs alike.
     async addLabel(number, label) {
