@@ -5,7 +5,9 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../cli/main.ts";
-import { fixtureSource } from "../../cli/github/source.ts";
+import { cachedSource } from "../../cli/github/cache.ts";
+import { loadGitHub } from "../../cli/github/load.ts";
+import { fixtureSource, type GitHubSource } from "../../cli/github/source.ts";
 
 const LIFELINE = join(import.meta.dirname, "../fixtures/github/lifeline");
 
@@ -69,5 +71,27 @@ describe("attempts", () => {
 
     assert.deepEqual(after["throughput"], before["throughput"]);
     assert.deepEqual(after["leadTime"], before["leadTime"]);
+  });
+});
+
+describe("a reopened pull request", () => {
+  it("is no longer abandoned, open again or merged, when the cache still holds it closed", async () => {
+    const page = (nodes: unknown[]) => [{ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }];
+    const abandonedAfter = async (dir: string, now: { closed: unknown[]; merged: unknown[] }) => {
+      let answers = { closed: [closed(300, [104])] as unknown[], merged: [] as unknown[] };
+      const lifeline = fixtureSource(LIFELINE);
+      const inner: GitHubSource = {
+        read: (request, options) =>
+          request === "closed-pull-requests" ? Promise.resolve(page(answers.closed)) : request === "pull-requests" ? Promise.resolve(page(answers.merged)) : lifeline.read(request, options),
+      };
+      const read = async (at: string) => (await loadGitHub(cachedSource(inner, { dir: join(cwd, dir), now: () => new Date(at), full: false }))).abandonedPullRequests.map((pr) => pr.number);
+      assert.deepEqual(await read("2026-10-19T00:00:00Z"), [300]);
+      answers = now;
+      return read("2026-10-21T00:00:00Z");
+    };
+    const reopened = { ...closed(300, [104]), updatedAt: "2026-10-20T10:00:00Z", closedAt: null };
+
+    assert.deepEqual(await abandonedAfter("open", { closed: [reopened], merged: [] }), []);
+    assert.deepEqual(await abandonedAfter("merged", { closed: [], merged: [{ ...reopened, title: "", url: "", mergedAt: "2026-10-20T10:00:00Z" }] }), []);
   });
 });

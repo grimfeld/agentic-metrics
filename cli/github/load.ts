@@ -409,10 +409,12 @@ export async function loadGitHub(source: GitHubSource): Promise<GitHubData> {
     })
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id);
 
+  const merged = new Set(pullRequests.map((pr) => pr.number));
   const closedPages = (await source.read("closed-pull-requests")) as Pages<"pullRequests", RawClosedPullRequest>;
   const abandonedPullRequests = closedPages
     .flatMap((page) => page.data.repository.pullRequests.nodes)
-    .filter((pr) => pr.closedAt !== null)
+    // Closed, then reopened: open again, or merged since, which the cache's copy from before does not say.
+    .filter((pr) => pr.closedAt !== null && !merged.has(pr.number))
     .map(
       (pr): AbandonedPullRequest => ({
         number: pr.number,

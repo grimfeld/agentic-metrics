@@ -77,11 +77,12 @@ query($owner: String!, $name: String!, $endCursor: String) {
 }`;
 
 // PRs closed without merging: abandoned attempts. Read only for linking and
-// counting; their text never reaches the dataset.
+// counting; their text never reaches the dataset. Open PRs are read too, for a
+// reopened one to replace what the cache holds of it; `loadGitHub` drops them.
 const CLOSED_PULL_REQUESTS_QUERY = `
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(first: 50, after: $endCursor, states: [CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(first: 50, after: $endCursor, states: [CLOSED, OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number createdAt updatedAt closedAt baseRefName headRefName
