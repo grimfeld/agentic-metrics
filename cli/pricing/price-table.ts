@@ -56,7 +56,7 @@ const OPUS_4_5_TO_5 = rates(5, 6.25, 10, 0.5, 25);
 const SONNET_4_TO_4_6 = rates(3, 3.75, 6, 0.3, 15);
 const OPUS_4_0_4_1 = rates(15, 18.75, 30, 1.5, 75);
 
-/** The 2026-11-09 models, which 2026-11-13 keeps. */
+/** The 2026-11-09 models, which 2026-12-22 keeps, Opus 5's fast mode added. */
 const MODELS_2026_11_09: Record<string, ModelPrice> = {
   "claude-opus-5-5": { ...rates(4, 5, 8, 0.2, 20), usRegion: US, fast: rates(8, 10, 16, 0.4, 40) },
   "claude-sonnet-5-5": { ...rates(2, 2.5, 4, 0.1, 10), usRegion: US },
@@ -78,15 +78,19 @@ const MODELS_2026_11_09: Record<string, ModelPrice> = {
 /** Every version, newest first. */
 export const PRICE_TABLES: readonly PriceTable[] = [
   {
-    version: "2026-11-13",
-    // Fable 5.2's input and output prices were given by the repo's owner; its
-    // cache rates are the standard multiples of input (1.25x, 2x, 0.1x). Its
-    // US-region and fast-mode rates are not known.
+    version: "2026-12-22",
+    // A cache read is 0.025x input on Fable 5.1 and 5.2, and 0.05x on the 5.5
+    // and 5.6 models; 0.1x on the others. The same multiples apply to fast mode.
     source: "https://platform.claude.com/docs/en/about-claude/pricing",
     webSearch: 10 / 1000,
     models: {
-      "claude-fable-5-2": rates(8, 10, 16, 0.8, 40),
       ...MODELS_2026_11_09,
+      "claude-fable-5-2": { ...rates(8, 10, 16, 0.2, 40), usRegion: US, fast: rates(16, 20, 32, 0.4, 80) },
+      "claude-fable-5-1": { ...rates(10, 12.5, 20, 0.25, 50), usRegion: US },
+      "claude-fable-5": { ...rates(10, 12.5, 20, 1, 50), usRegion: US },
+      "claude-opus-5-6": { ...rates(4, 5, 8, 0.2, 20), usRegion: US, fast: rates(8, 10, 16, 0.4, 40) },
+      "claude-sonnet-5-6": { ...rates(2, 2.5, 4, 0.1, 10), usRegion: US },
+      "claude-opus-5": { ...OPUS_4_5_TO_5, usRegion: US, fast: rates(10, 12.5, 20, 1, 50) },
     },
   },
   {

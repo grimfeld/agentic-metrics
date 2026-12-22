@@ -68,6 +68,20 @@ function metric(id: string, repo?: string): unknown {
   return (JSON.parse(datasetText(repo)) as { metrics: Record<string, unknown> }).metrics[id];
 }
 
+describe("price table", () => {
+  it("gives a cache read its model's own multiple of input, in fast mode too", () => {
+    const multiples = { "claude-fable-5-2": 0.025, "claude-fable-5-1": 0.025, "claude-fable-5": 0.1, "claude-opus-5-6": 0.05, "claude-opus-5-5": 0.05, "claude-sonnet-5-6": 0.05, "claude-opus-5": 0.1 };
+    for (const [model, multiple] of Object.entries(multiples)) {
+      const price = CURRENT_PRICE_TABLE.models[model];
+      assert.ok(price, model);
+      for (const rates of [price, ...(price.fast ? [price.fast] : [])]) {
+        assert.ok(Math.abs(rates.cacheRead - rates.input * multiple) < 1e-9, model);
+        assert.ok(Math.abs(rates.cacheWrite5m - rates.input * 1.25) < 1e-9 && rates.cacheWrite1h === rates.input * 2 && rates.output === rates.input * 5, model);
+      }
+    }
+  });
+});
+
 describe("delegation and cost", () => {
   it("counts sub-agents per ticket and the models they ran on", async () => {
     await run(["collect"]);
