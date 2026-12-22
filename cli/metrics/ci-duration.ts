@@ -1,6 +1,6 @@
 // CI duration: how long the main check workflow ran on each PR, first attempt
 // of each run (a re-run's time is not added to it).
-import { pullRequestRuns } from "../ci.ts";
+import { pullRequestRuns, verdict } from "../ci.ts";
 import type { Metric } from "./metric.ts";
 import { UNKNOWN } from "./metric.ts";
 import { percentile, plural, round, sum } from "./stats.ts";
@@ -23,11 +23,11 @@ export const ciDuration: Metric<CiDuration> = {
   name: "CI duration",
 
   compute({ tickets, ci }) {
-    const perPullRequest = tickets
-      .flatMap((ticket) => ticket.pullRequests)
+    // A PR that delivers several tickets ran once.
+    const perPullRequest = [...new Set(tickets.flatMap((ticket) => ticket.pullRequests))]
       .flatMap((pr) => {
         const minutes = pullRequestRuns(pr, ci)
-          .filter((run) => run.path === ci.mainWorkflow && run.firstAttemptMs !== undefined)
+          .filter((run) => run.path === ci.mainWorkflow && run.firstAttemptMs !== undefined && verdict(run.firstAttemptConclusion) !== undefined)
           .map((run) => (run.firstAttemptMs ?? 0) / 60_000);
         return minutes.length ? [{ pullRequest: pr.number, minutes }] : [];
       });
@@ -41,7 +41,7 @@ export const ciDuration: Metric<CiDuration> = {
         p90Minutes: round(percentile(all, 90), 1),
         runs: all.length,
         totalMinutes: round(sum(all), 1),
-        perPullRequest: [...new Map(perPullRequest.map((row) => [row.pullRequest, row])).values()]
+        perPullRequest: perPullRequest
           .map((row) => ({ pullRequest: row.pullRequest, runs: row.minutes.length, minutes: round(sum(row.minutes), 1) }))
           .sort((a, b) => a.pullRequest - b.pullRequest),
       },
@@ -76,6 +76,6 @@ export const ciDuration: Metric<CiDuration> = {
     definition:
       "How long each <code>pull_request</code> run of the main check workflow (as for the first-run CI rate) on a delivered PR ran: its first attempt, from its start to its last update. A re-run is judged on its first attempt, so its later attempts' time is not added. The figures are the median (p50) and 90th percentile (p90, nearest rank) per run, and the total.",
     limits:
-      "A run's last update is when it finished for a completed run, but can be later when GitHub updates it afterwards. Time queued before a run starts is not counted. Runs still in progress, and runs recorded before their times were read, are left out.",
+      "A run's last update is when it finished for a completed run, but can be later when GitHub updates it afterwards. Time queued before a run starts is not counted. Runs still in progress, runs whose first attempt gave no result (cancelled or skipped: how long one ran says nothing of the check), and runs recorded before their times were read, are left out.",
   },
 };

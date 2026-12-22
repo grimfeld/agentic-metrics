@@ -3,7 +3,7 @@
 // from lead time's phases, which stay as they are: review and CI overlap, so
 // landing wait is not split.
 import { pullRequestRuns, type Ci } from "../ci.ts";
-import type { PullRequest } from "../github/load.ts";
+import type { PullRequest, Review } from "../github/load.ts";
 import type { Metric } from "./metric.ts";
 import { UNKNOWN } from "./metric.ts";
 import { formatDuration, hoursBetween, percentile, plural, round, sum } from "./stats.ts";
@@ -21,9 +21,19 @@ export interface ReviewWait {
   perPullRequest?: { pullRequest: number; hours: number; rounds: number }[];
 }
 
-/** When a PR became ready for review: when it was marked ready, else when it opened. */
-function readyAt(pr: PullRequest): Date {
-  return pr.readyForReviewAt ?? pr.createdAt;
+/** Its reviews by a person other than its author, up to its merge. */
+function peerReviews(pr: PullRequest): Review[] {
+  return (pr.reviews ?? []).filter((review) => !review.byBot && !review.byAuthor && review.at <= pr.mergedAt);
+}
+
+/** A PR's first review since it was first ready, and when it had last become ready by then. */
+function firstReview(pr: PullRequest): { ready: Date; at: Date } | undefined {
+  const readyAt = pr.readyAt ?? [pr.createdAt];
+  for (const { at } of peerReviews(pr)) {
+    const ready = readyAt.findLast((time) => time <= at);
+    if (ready) return { ready, at };
+  }
+  return undefined;
 }
 
 /**
@@ -35,7 +45,7 @@ export function reviewRounds(pr: PullRequest, ci: Ci): number {
   const pushes = new Map<string, number>();
   for (const run of pullRequestRuns(pr, ci)) if (!pushes.has(run.headSha)) pushes.set(run.headSha, run.createdAt.getTime());
   const bounds = [...pushes.values()].sort((a, b) => a - b).slice(1);
-  const asking = (pr.reviews ?? []).filter((review) => !review.byBot && (review.state === "CHANGES_REQUESTED" || review.state === "COMMENTED"));
+  const asking = peerReviews(pr).filter((review) => review.state === "CHANGES_REQUESTED" || review.state === "COMMENTED");
   const stretch = (at: Date) => bounds.filter((bound) => bound <= at.getTime()).length;
   return new Set(asking.map((review) => stretch(review.at))).size;
 }
@@ -50,9 +60,8 @@ export const reviewWait: Metric<ReviewWait> = {
     if (prs.length === 0 || prs.some((pr) => pr.reviews === undefined)) return { value: UNKNOWN, coverage: { tickets: 0, of: tickets.length } };
     const rows = new Map<PullRequest, { hours: number; rounds: number }>();
     for (const pr of prs) {
-      const ready = readyAt(pr);
-      const first = (pr.reviews ?? []).find((review) => !review.byBot && review.at >= ready);
-      if (first) rows.set(pr, { hours: round(hoursBetween(ready, first.at), 2), rounds: reviewRounds(pr, ci) });
+      const first = firstReview(pr);
+      if (first) rows.set(pr, { hours: round(hoursBetween(first.ready, first.at), 2), rounds: reviewRounds(pr, ci) });
     }
     const coverage = { tickets: tickets.filter((ticket) => ticket.pullRequests.some((pr) => rows.has(pr))).length, of: tickets.length };
     const unreviewed = new Set(prs).size - rows.size;
@@ -98,7 +107,7 @@ export const reviewWait: Metric<ReviewWait> = {
 
   methodology: {
     definition:
-      "For each delivered ticket PR: the time from it being ready for review (its last <code>ReadyForReviewEvent</code>, for a PR opened as a draft, else its opening) to its first review by a person (a review submitted by a bot is not one), as the median (p50) and 90th percentile (p90, nearest rank) over the PRs a person reviewed. <strong>Rounds of review</strong>: the stretches between two pushes (each push timed by the first CI run on its head commit) holding a review by a person that requested changes or commented; a PR with no CI run is one stretch. Lead time's phases are unchanged: review and CI overlap, so landing wait is not split.",
+      "For each delivered ticket PR: the time from it being ready for review (its opening, or the last time before that review it was marked ready, for a PR opened as or turned back to a draft) to its first review by a person other than its author, before its merge (a review submitted by a bot, or the author's own comments, is not one), as the median (p50) and 90th percentile (p90, nearest rank) over the PRs a person reviewed. <strong>Rounds of review</strong>: the stretches between two pushes (each push timed by the first CI run on its head commit) holding such a review that requested changes or commented; a PR with no CI run is one stretch. Lead time's phases are unchanged: review and CI overlap, so landing wait is not split.",
     limits:
       "A PR merged with no review is counted as unreviewed and left out of the wait. Review comments left outside a review (a plain PR comment) are not reviews. Pushes that triggered no CI run are not seen, so two rounds between them count as one. Only a PR's first 100 reviews are read.",
   },

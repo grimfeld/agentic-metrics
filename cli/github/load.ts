@@ -18,6 +18,8 @@ export interface Review {
   state: string;
   /** By a bot (an app or an Action), not a person. */
   byBot: boolean;
+  /** By the PR's own author, who can comment on it but not approve it. */
+  byAuthor: boolean;
 }
 
 export interface PullRequest {
@@ -58,8 +60,8 @@ export interface PullRequest {
   changesRequestedAt: Date[];
   /** Its reviews (first 100), oldest first as GitHub lists them; none in data read before reviews were. */
   reviews?: Review[];
-  /** When it was last marked ready for review, for a PR opened as a draft. */
-  readyForReviewAt?: Date | undefined;
+  /** Each time it became ready for review, oldest first: its opening, unless it opened as a draft, and each time it was marked ready. */
+  readyAt?: Date[];
   /** The commit its merge made on its base branch (a merge, squash or the last rebased commit); undefined when GitHub did not say. */
   mergeCommitOid?: string | undefined;
 }
@@ -236,8 +238,8 @@ interface RawPullRequest {
   commits?: { totalCount?: number; nodes: { commit: RawCommit }[] };
   labels?: RawLabels;
   files?: { totalCount: number; nodes: ChangedFile[] } | null;
-  reviews?: { nodes: { submittedAt: string | null; state?: string; author?: { __typename?: string } | null }[] };
-  timelineItems?: { nodes: { createdAt?: string }[] };
+  reviews?: { nodes: { submittedAt: string | null; state?: string; author?: { __typename?: string; login?: string } | null }[] };
+  timelineItems?: { nodes: { __typename?: string; createdAt?: string }[] };
 }
 
 interface RawCommit {
@@ -334,9 +336,9 @@ export async function loadGitHub(source: GitHubSource): Promise<GitHubData> {
               reviews: (pr.reviews?.nodes ?? []).flatMap((review) =>
                 review.submittedAt === null || review.state === undefined
                   ? []
-                  : [{ at: new Date(review.submittedAt), state: review.state, byBot: review.author?.__typename === "Bot" }],
+                  : [{ at: new Date(review.submittedAt), state: review.state, byBot: review.author?.__typename === "Bot", byAuthor: review.author?.login !== undefined && review.author.login === pr.author?.login }],
               ),
-              readyForReviewAt: (pr.timelineItems?.nodes ?? []).flatMap((event) => (event.createdAt ? [new Date(event.createdAt)] : [])).sort((a, b) => b.getTime() - a.getTime())[0],
+              readyAt: readyAt(pr),
               mergeCommitOid: pr.mergeCommit?.oid ?? undefined,
             },
           ],
@@ -430,6 +432,15 @@ export async function loadGitHub(source: GitHubSource): Promise<GitHubData> {
     .sort((a, b) => a.number - b.number);
 
   return { repo, pullRequests, issues, regressions, workflowRuns, actionRuns, abandonedPullRequests };
+}
+
+/** `PullRequest.readyAt`. A PR first marked ready, not turned back to draft, opened as a draft. */
+function readyAt(pr: RawPullRequest): Date[] {
+  const events = (pr.timelineItems?.nodes ?? [])
+    .flatMap((event) => (event.createdAt ? [{ at: new Date(event.createdAt), draft: event.__typename === "ConvertToDraftEvent" }] : []))
+    .sort((a, b) => a.at.getTime() - b.at.getTime());
+  const marked = events.filter((event) => !event.draft).map((event) => event.at);
+  return events[0]?.draft === false ? marked : [new Date(pr.createdAt), ...marked];
 }
 
 /** `#N` not inside a word or a path (so `owner/repo#N` and `ADR#N`-like tokens are skipped). */
