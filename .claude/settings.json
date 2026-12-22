@@ -50,6 +50,29 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/ship-cloud-setup.sh\"",
+            "timeout": 600
+          }
+        ]
+      }
     ]
+  },
+  "extraKnownMarketplaces": {
+    "grimfeld": {
+      "source": {
+        "source": "github",
+        "repo": "grimfeld/swe-factory"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "swe-factory@grimfeld": true
   }
 }
