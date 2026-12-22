@@ -193,11 +193,13 @@ export function findGaps({ work, data, config, checkout, inferred, blame }: GapI
   }
 
   // Cloud sessions that left neither a record nor a transcript: their commits are all that is left, until teleported here.
+  // A session with a record on any commit is read from its records: teleporting it would add nothing.
+  const recordedSessions = new Set(work.tickets.flatMap((ticket) => ownCommits(ticket).flatMap((commit) => (commit.cloudSessionId && commit.records.length > 0 ? [commit.cloudSessionId] : []))));
   const teleport = new Map<string, Set<string>>();
   for (const ticket of work.tickets) {
     if (ticket.sessions.length > 0) continue;
     for (const commit of ownCommits(ticket)) {
-      if (!commit.cloudSessionId || commit.records.length > 0) continue;
+      if (!commit.cloudSessionId || recordedSessions.has(commit.cloudSessionId)) continue;
       teleport.set(commit.cloudSessionId, (teleport.get(commit.cloudSessionId) ?? new Set<string>()).add(ticket.id));
     }
   }

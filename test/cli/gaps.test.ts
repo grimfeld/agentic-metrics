@@ -277,6 +277,10 @@ describe("gaps: cloud sessions", () => {
     assert.equal(cloud([ticket("#1", [commit("session_01ABC", [{ key: "aa" }])])]), undefined);
   });
 
+  it("suggests nothing for a commit without a record when another commit of its session has one", () => {
+    assert.equal(cloud([ticket("#1", [commit("session_01ABC", [{ key: "aa" }])]), ticket("#2", [commit("session_01ABC")])]), undefined);
+  });
+
   it("suggests nothing for a ticket whose sessions are already known", () => {
     assert.equal(cloud([ticket("#1", [commit("session_01ABC")], [{ sessionId: "s" }])]), undefined);
   });

@@ -9,8 +9,9 @@ export function responseCost(table: PriceTable, response: ApiResponse): number |
   if (!price) return undefined;
   const fast = response.speed !== undefined && response.speed !== "standard";
   if (fast && !price.fast) return undefined;
+  // Summed requests are priced as short prompts: how long each one was is not known.
   const prompt = response.inputTokens + response.cacheReadTokens + response.cacheWrite5mTokens + response.cacheWrite1hTokens;
-  const rates: Rates = fast && price.fast ? price.fast : price.longPrompt && prompt > price.longPrompt.above ? price.longPrompt : price;
+  const rates: Rates = fast && price.fast ? price.fast : price.longPrompt && !response.summed && prompt > price.longPrompt.above ? price.longPrompt : price;
   const tokens =
     response.inputTokens * rates.input +
     response.cacheWrite5mTokens * rates.cacheWrite5m +

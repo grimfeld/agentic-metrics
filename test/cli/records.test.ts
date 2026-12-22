@@ -313,6 +313,39 @@ describe("session records: v2 tokens", () => {
     assert.equal(cost.value.apiEquivalentUsd, 12);
   });
 
+  const v2 = (key: string, minutes: number, tokens?: string) => record(key, minutes, 1).replace("v1", "v2") + (tokens === undefined ? "" : ` s=0 t=${tokens}`);
+  const costs = async (issues: number[], prs: FakePr[]) => (await collect(fakeGitHub(issues, prs))).dataset.metrics["apiEquivalentCost"] as { value: "unknown" | { perTicket: { ticket: string; apiEquivalentUsd: number }[] }; coverage: { tickets: number } };
+  const perTicket = async (issues: number[], prs: FakePr[]) => {
+    const { value } = await costs(issues, prs);
+    return value === "unknown" ? value : value.perTicket.map((row) => [row.ticket, row.apiEquivalentUsd]);
+  };
+  const M = "claude-opus-5-5:1000000/0/0/0/0";
+
+  it("does not price a session's many short prompts as one long one", async () => {
+    // 5M input tokens of Haiku 5.5, at $0.10 per million up to 100k tokens a prompt.
+    assert.deepEqual(await perTicket([1], [{ number: 10, head: "ticket-1", closes: [1], mergedAfter: 10, commits: [{ at: 4, oid: "c1", body: v2(A, 30, "claude-haiku-5-5:5000000/0/0/0/0") }] }]), [["#1", 0.5]]);
+  });
+
+  it("gives no ticket the tokens another one's commit used but did not record", async () => {
+    const prs = [
+      { number: 10, head: "ticket-1", closes: [1], mergedAfter: 10, commits: [{ at: 4, oid: "c1", body: v2(A, 30) }] },
+      { number: 11, head: "ticket-2", closes: [2], mergedAfter: 12, commits: [{ at: 6, oid: "c2", body: v2(A, 60, M) }] },
+      { number: 12, head: "ticket-3", closes: [3], mergedAfter: 14, commits: [{ at: 8, oid: "c3", body: v2(A, 90, "claude-opus-5-5:3000000/0/0/0/0") }] },
+    ];
+    // #1 and #2 can't be told apart; what #3 added to #2's count can.
+    assert.deepEqual(await perTicket([1, 2, 3], prs), [["#3", 8]]);
+  });
+
+  it("counts tokens a commit did not record at the next one of the same ticket", async () => {
+    assert.deepEqual(await perTicket([1], [{ number: 10, head: "ticket-1", closes: [1], mergedAfter: 10, commits: [{ at: 4, oid: "c1", body: v2(A, 30) }, { at: 5, oid: "c2", body: v2(A, 60, M) }] }]), [["#1", 4]]);
+  });
+
+  it("keeps a ticket's cost unknown when one of its sessions has no tokens", async () => {
+    const cost = await costs([1], [{ number: 10, head: "ticket-1", closes: [1], mergedAfter: 10, commits: [{ at: 4, oid: "c1", body: v2(A, 30, M) }, { at: 5, oid: "c2", body: record(B, 30, 1) }] }]);
+
+    assert.deepEqual(cost, { value: "unknown", coverage: { tickets: 0, of: 1 } });
+  });
+
   it("keeps a ticket known only from v1 records at an unknown cost", async () => {
     const github = fakeGitHub([1], [{ number: 10, head: "ticket-1", closes: [1], mergedAfter: 10, commits: [{ at: 4, oid: "c1", body: record(A, 30, 1) }] }]);
     const { dataset } = await collect(github, []);
@@ -343,6 +376,42 @@ describe("session records: teleported copies", () => {
     const { dataset } = await collect(github, [{ session: "local-copy", lines: teleported("local-copy") }]);
 
     assert.deepEqual(human(dataset).perTicket, [{ ticket: "#1", messages: 1, interrupts: 0 }]);
+  });
+
+  /** A copy active from `from` to `to` hours on each branch, with one human message. */
+  const active = (sessionId: string, branches: string[], from: number, to: number) => [
+    { type: "attachment", sessionId, uuid: "t0", timestamp: at(from), attachment: { type: "remote_session_change" } },
+    { type: "user", sessionId, uuid: "u", timestamp: at(from), gitBranch: branches[0], cwd: "/Users/dev/repos/lifeline", message: { role: "user", content: "Implement the tickets" } },
+    ...Array.from({ length: Math.round((to - from) * 60) + 1 }, (_, minute) => ({ type: "assistant", sessionId, uuid: `a${String(minute)}`, timestamp: at(from + minute / 60), gitBranch: branches[minute % branches.length], cwd: "/Users/dev/repos/lifeline" })),
+  ];
+  const cloud = (id: string, body = "") => `${body}\nClaude-Session: https://claude.ai/code/${id}`;
+
+  it("drops a copy from every ticket its branch delivered when its session's records are on one", async () => {
+    const github = fakeGitHub(
+      [1, 2],
+      [
+        { number: 10, head: "work", closes: [1], mergedAfter: 10, commits: [{ at: 5, oid: "c1", body: cloud("session_01ABC", record(A, 60, 9)) }] },
+        { number: 11, head: "work", closes: [2], mergedAfter: 11, commits: [{ at: 5.5, oid: "c2", body: cloud("session_01ABC") }] },
+      ],
+    );
+    const { dataset } = await collect(github, [{ session: "copy", lines: active("copy", ["work"], 4, 6) }]);
+
+    assert.deepEqual(human(dataset).perTicket, [{ ticket: "#1", messages: 9 }]);
+    assert.equal(human(dataset).orchestration, 0);
+  });
+
+  it("keeps the copy of a session without records beside another session's records", async () => {
+    const github = fakeGitHub([1], [{ number: 10, head: "ticket-1", closes: [1], mergedAfter: 12, commits: [{ at: 2, oid: "c1", body: cloud("session_01ABC", record(A, 60, 9)) }, { at: 5, oid: "c2", body: cloud("session_02DEF") }] }]);
+    const { dataset } = await collect(github, [{ session: "copy", lines: active("copy", ["ticket-1"], 4, 6) }]);
+
+    assert.equal(human(dataset).perTicket[0]?.messages, 10);
+  });
+
+  it("drops a copy linked to no ticket when its session has records", async () => {
+    const github = fakeGitHub([1], [{ number: 10, head: "ticket-1", closes: [1], mergedAfter: 10, commits: [{ at: 5, oid: "c1", body: cloud("session_01ABC", record(A, 60, 9)) }] }]);
+    const { dataset } = await collect(github, [{ session: "copy", lines: active("copy", ["master"], 4, 6) }]);
+
+    assert.equal(human(dataset).orchestration, 0);
   });
 
   it("keeps an ordinary transcript beside cloud records", async () => {

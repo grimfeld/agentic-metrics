@@ -22,7 +22,7 @@ Observed on 2026-11-11, Claude Code 2.1.322, teleporting cloud session `session_
 
 ## Consequences
 
-- A session's records and its teleported copy can't be matched by key. A teleported transcript (one with a `remote_session_change` line) is dropped from a ticket that also has session records from cloud commits, so a cloud session is never counted twice; where no record exists, the copy is the only source and is read.
+- A session's records and its teleported copy can't be matched by key. A teleported transcript (one with a `remote_session_change` line) is matched to a cloud session by time instead: the session that made the largest share of its commits while the copy was active. When that session has records, the copy is dropped everywhere, from every ticket and from orchestration, so its work is never counted twice; a copy of another session on the same ticket is kept. When no commit's time matches, the copy is dropped if any cloud commit of its tickets has a record: too little is better than twice. Where no record exists, the copy is the only source and is read.
 - The copy has the session's token counts, so cloud work gets a cost (where its models are in the price table), but its sub-agents have only their spawn, not their own transcripts.
 - The message sent to make the copy write counts as a human message, at teleport time.
 - `doctor` suggests teleporting from the picker, naming the session's link, and in a separate worktree, not the trailer's id as a command argument.

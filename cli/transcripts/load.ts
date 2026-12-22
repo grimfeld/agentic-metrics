@@ -97,6 +97,8 @@ export interface ApiResponse {
   inferenceGeo: string | undefined;
   /** `usage.speed`, e.g. `standard` or `fast`. */
   speed: string | undefined;
+  /** Several requests' tokens together, as a session record holds them: not one request's prompt. */
+  summed?: boolean;
 }
 
 export interface SkillUse {

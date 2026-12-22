@@ -113,7 +113,7 @@ interface Step {
   agentsBefore: number;
   /** The session's previous commit, which the time this one added cannot precede. */
   after: number | undefined;
-  /** The tokens this commit added, per model; undefined when its record holds none. */
+  /** The tokens this commit added, per model; undefined when they can't be told. */
   tokens: Map<string, TokenCounts> | undefined;
 }
 
@@ -153,7 +153,11 @@ export function linkRecords(work: LinkedWork, loaded: readonly Session[]): Linke
   for (const [key, entries] of bySession) {
     entries.sort((a, b) => a.record.activeMs - b.record.activeMs || (a.commit.authoredAt?.getTime() ?? 0) - (b.commit.authoredAt?.getTime() ?? 0));
     let before: { record: SessionRecord; commit: Commit } | undefined;
+    // The last tokens a record held, and the steps since whose records held none.
+    let counted: SessionRecord["tokens"];
+    let uncounted: { step: Step; owned: Owner[] }[] = [];
     for (const entry of entries) {
+      const owned: Owner[] = owners.get(entry.commit.oid) ?? [ORCHESTRATION];
       const step: Step = {
         ...entry,
         activeMs: Math.max(0, entry.record.activeMs - (before?.record.activeMs ?? 0)),
@@ -162,10 +166,19 @@ export function linkRecords(work: LinkedWork, loaded: readonly Session[]): Linke
         humanBefore: before?.record.human ?? 0,
         agentsBefore: before?.record.agents ?? 0,
         after: before?.commit.authoredAt?.getTime(),
-        tokens: tokensAdded(entry.record.tokens, before?.record.tokens),
+        tokens: undefined,
       };
       before = entry;
-      const owned: Owner[] = owners.get(entry.commit.oid) ?? [ORCHESTRATION];
+      if (entry.record.tokens === undefined) uncounted.push({ step, owned });
+      else {
+        // What it adds includes what the uncounted steps used: told only when all of it is the same owners' work.
+        if (uncounted.every((earlier) => sameOwners(earlier.owned, owned))) {
+          step.tokens = tokensAdded(entry.record.tokens, counted);
+          for (const earlier of uncounted) earlier.step.tokens = new Map();
+        }
+        counted = entry.record.tokens;
+        uncounted = [];
+      }
       for (const owner of owned) {
         const sessions = shares.get(owner) ?? new Map<string, Step[]>();
         shares.set(owner, sessions.set(key, [...(sessions.get(key) ?? []), step]));
@@ -175,24 +188,73 @@ export function linkRecords(work: LinkedWork, loaded: readonly Session[]): Linke
 
   const recorded = (owner: Owner): Session[] => claimSpawns([...(shares.get(owner) ?? [])].map(([key, steps]) => sessionOf(key, steps)));
   const orchestration = recorded(ORCHESTRATION);
-  // A teleported copy of a cloud session can't be matched to its records by key (docs/adr/0004): on a ticket with records from cloud commits, the records win.
+  const dropped = recordedCopies(work, [...commits.values()].filter((commit) => commit.records.some((record) => bySession.has(record.key))));
+  let added = orchestration.length - dropped.size;
   const tickets = work.tickets.map((ticket) => {
-    if (!shares.has(ticket)) return ticket;
     const fromRecords = recorded(ticket);
-    const cloud = fromRecords.some((session) => session.recorded?.cloud === true);
-    return { ...ticket, sessions: [...ticket.sessions.filter((session) => !(cloud && session.teleported)), ...fromRecords] };
+    added += fromRecords.length;
+    return { ...ticket, sessions: [...ticket.sessions.filter((session) => !dropped.has(session)), ...fromRecords] };
   });
-  const added = tickets.reduce((sum, ticket, index) => sum + Math.max(0, ticket.sessions.length - (work.tickets[index]?.sessions.length ?? 0)), 0) + orchestration.length;
   return {
     ...work,
     tickets,
-    transcripts: { sessions: work.transcripts.sessions + added, orchestration: [...work.transcripts.orchestration, ...orchestration] },
+    transcripts: { sessions: work.transcripts.sessions + added, orchestration: [...work.transcripts.orchestration.filter((session) => !dropped.has(session)), ...orchestration] },
   };
 }
 
-/** What one record's tokens add to the one before; undefined when it holds none. */
-function tokensAdded(now: Map<string, TokenCounts> | undefined, before: Map<string, TokenCounts> | undefined): Map<string, TokenCounts> | undefined {
-  if (!now) return undefined;
+/** How far a commit may be from its session's activity and still be made during it: its clock and the transcript's can differ. */
+const COMMIT_SLACK_MS = 60_000;
+
+/**
+ * The teleported copies whose cloud session has session records: the records
+ * win, and the copy is read nowhere, on no ticket and not as orchestration. A
+ * copy names neither its cloud session nor its record key (docs/adr/0004), so
+ * it is matched by time: its session is the one that made the largest share of
+ * its commits while the copy was active. A copy on tickets that no commit's time matches
+ * is taken for a recorded one when any of their cloud commits has a record:
+ * counting too little is better than counting twice.
+ */
+function recordedCopies(work: LinkedWork, withRecords: readonly Commit[]): Set<Session> {
+  const dropped = new Set<Session>();
+  const cloudRecords = withRecords.filter((commit) => commit.cloudSession);
+  if (cloudRecords.length === 0) return dropped;
+  const recordedCommits = new Set(cloudRecords.map((commit) => commit.oid));
+  const sessionName = (commit: Commit) => commit.cloudSessionId ?? "";
+  const recordedSessions = new Set(cloudRecords.map(sessionName));
+  const everyCommit = new Map<string, Commit>();
+  for (const ticket of work.tickets) for (const commit of ownCommits(ticket)) everyCommit.set(commit.oid, commit);
+  for (const commit of cloudRecords) everyCommit.set(commit.oid, commit);
+
+  const matches = (copy: Session, among: Iterable<Commit>): boolean | undefined => {
+    const bySession = new Map<string, { made: number; during: number }>();
+    for (const commit of among) {
+      const time = commit.authoredAt?.getTime();
+      if (!commit.cloudSession || time === undefined) continue;
+      const count = bySession.get(sessionName(commit)) ?? { made: 0, during: 0 };
+      count.made++;
+      if (copy.activity.some(([from, to]) => time >= from - COMMIT_SLACK_MS && time <= to + COMMIT_SLACK_MS)) count.during++;
+      bySession.set(sessionName(commit), count);
+    }
+    const best = Math.max(0, ...[...bySession.values()].map(({ made, during }) => during / made));
+    if (best === 0) return undefined;
+    return [...bySession].some(([name, { made, during }]) => during / made === best && recordedSessions.has(name));
+  };
+
+  const onTickets = new Map<Session, Set<Commit>>();
+  for (const ticket of work.tickets) {
+    for (const session of ticket.sessions) if (session.teleported) onTickets.set(session, new Set([...(onTickets.get(session) ?? []), ...ownCommits(ticket)]));
+  }
+  for (const [copy, own] of onTickets) if (matches(copy, own) ?? [...own].some((commit) => recordedCommits.has(commit.oid))) dropped.add(copy);
+  for (const copy of work.transcripts.orchestration) if (copy.teleported && matches(copy, everyCommit.values())) dropped.add(copy);
+  return dropped;
+}
+
+function sameOwners(a: readonly Owner[], b: readonly Owner[]): boolean {
+  return a.length === b.length && a.every((owner) => b.includes(owner));
+}
+
+/** What a record's tokens add to the last ones counted before it. */
+function tokensAdded(now: Map<string, TokenCounts>, before: Map<string, TokenCounts> | undefined): Map<string, TokenCounts> {
   const added = new Map<string, TokenCounts>();
   for (const [model, counts] of now) {
     const earlier = before?.get(model);
@@ -249,6 +311,7 @@ function sessionOf(key: string, steps: readonly Step[]): Session {
                 webSearchRequests: 0,
                 inferenceGeo: undefined,
                 speed: undefined,
+                summed: true,
               },
             ],
       ),
