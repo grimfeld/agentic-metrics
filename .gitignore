@@ -4,4 +4,8 @@ dist/
 .claude/*
 # The recorder's hooks are committed: a cloud session runs them from here.
 !.claude/settings.json
+# The setup script settings.json runs at cloud session start.
+!.claude/hooks/
+.claude/hooks/*
+!.claude/hooks/ship-cloud-setup.sh
 .agentic-metrics-local/
