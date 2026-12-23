@@ -315,12 +315,12 @@ function run(input) {
   if (!recorded || event.hook_event_name !== "PreToolUse" || event.tool_name !== "Bash") return;
   const command = event.tool_input?.command;
   if (typeof command !== "string" || !/\bgit\b/.test(command) || command.includes(`${TRAILER}:`)) return;
+  // Asked of addTrailer itself, with an empty record, so that one parser decides.
+  if (addTrailer(command, "") === command || !gitAddsTrailers()) return;
   // Read only when the record is about to be written: a transcript can be large.
   const tokens = tokensOf(event.transcript_path, recorded.agentId);
   const trailer = `${TRAILER}: ${[...recorded.parts, ...(tokens ? [`t=${tokens}`] : [])].join(" ")}`;
-  const rewritten = addTrailer(command, trailer);
-  if (rewritten === command || !gitAddsTrailers()) return;
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...event.tool_input, command: rewritten } } }));
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...event.tool_input, command: addTrailer(command, trailer) } } }));
 }
 
 // Run as a hook, not when imported. import.meta.url has symlinks resolved
