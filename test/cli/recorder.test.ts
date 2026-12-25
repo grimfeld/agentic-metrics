@@ -160,14 +160,11 @@ describe("recorder: device id", () => {
 
   it("leaves the id out, and still adds the record, when the config folder can't be written", () => {
     rmSync(join(configDir, "agentic-metrics"), { recursive: true });
-    chmodSync(configDir, 0o500);
-    try {
-      const out = rewritten("18:00", 'git commit -m "x"');
-      assert.ok(record(out?.command));
-      assert.equal(record(out?.command)?.[8], undefined);
-    } finally {
-      chmodSync(configDir, 0o755);
-    }
+    // A file where the folder goes: unlike a read-only folder, it stops root too.
+    writeFileSync(join(configDir, "agentic-metrics"), "");
+    const out = rewritten("18:00", 'git commit -m "x"');
+    assert.ok(record(out?.command));
+    assert.equal(record(out?.command)?.[8], undefined);
   });
 });
 
@@ -315,13 +312,23 @@ describe("recorder: reads the transcript only for a command it rewrites", () => 
   let gitLog: string;
 
   /** A `git` first on the PATH that logs each call, so a test can tell whether the recorder ran it. */
+  const fakeGit = (version: string) => {
+    writeFileSync(join(binDir, "git"), `#!/bin/sh\necho "$@" >> "${gitLog}"\necho "git version ${version}"\n`, { mode: 0o755 });
+  };
   beforeEach(() => {
     binDir = join(configDir, "bin");
     gitLog = join(configDir, "git.log");
     mkdirSync(binDir);
-    writeFileSync(join(binDir, "git"), `#!/bin/sh\necho "$@" >> "${gitLog}"\necho "git version 2.43.0"\n`, { mode: 0o755 });
+    fakeGit("2.43.0");
   });
   const path = () => ({ PATH: `${binDir}:${process.env["PATH"] ?? ""}` });
+
+  /** A transcript whose opening blocks: nobody writes to the FIFO, so a recorder that opens it times out. */
+  const unreadTranscript = () => {
+    const fifo = join(configDir, "session.jsonl");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    return fifo;
+  };
 
   const untouched: [name: string, command: string][] = [
     ["git status", "git status"],
@@ -333,14 +340,21 @@ describe("recorder: reads the transcript only for a command it rewrites", () => 
   ];
   for (const [name, command] of untouched) {
     it(`never opens it for ${name}`, () => {
-      // Opening a FIFO nobody writes to blocks, so a recorder that opens its transcript times out.
-      const fifo = join(configDir, "session.jsonl");
-      assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
-
-      assert.equal(hook("18:00", bash(command, { transcript_path: fifo }), path()), "");
+      assert.equal(hook("18:00", bash(command, { transcript_path: unreadTranscript() }), path()), "");
       assert.equal(existsSync(gitLog), false, "git --version was run");
     });
   }
+
+  it("never opens it, and leaves the commit alone, when git is older than 2.32", () => {
+    fakeGit("2.31.9");
+    assert.equal(hook("18:00", bash('git commit -m "Fix"', { transcript_path: unreadTranscript() }), path()), "");
+    assert.equal(readFileSync(gitLog, "utf8"), "--version\n");
+  });
+
+  it("adds the record from git 2.32 on", () => {
+    fakeGit("2.32.0");
+    assert.match(hook("18:00", bash('git commit -m "Fix"'), path()), /git commit --trailer /);
+  });
 
   const T2 = `Session-Record: v2 k=${recordKey(SESSION)} active=0 human=0 agents=0 started=2026-11-10T18:00:00Z d=${DEVICE} s=0 t=${TOKENS}`;
   const added: [name: string, command: string, expected: string][] = [
