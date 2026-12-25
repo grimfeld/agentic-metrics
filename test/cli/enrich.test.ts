@@ -15,7 +15,7 @@ function recording(): { writer: GitHubWriter; writes: string[] } {
     writer: {
       addLabel: (number, label) => Promise.resolve(void writes.push(`label #${String(number)} ${label}`)),
       comment: (issue, body) => Promise.resolve(void writes.push(`comment #${String(issue)} ${body}`)),
-      appendToPullRequestBody: (pr, text) => Promise.resolve(void writes.push(`body #${String(pr)} ${text}`)),
+      appendToPullRequestBody: (pr, text) => Promise.resolve((writes.push(`body #${String(pr)} ${text}`), true)),
     },
   };
 }
@@ -75,6 +75,13 @@ describe("enrich: applying", () => {
     assert.deepEqual(writes, []);
   });
 
+  it("says a Closes line was already there", async () => {
+    const pr = { ...context, ticket: "PR #136", issue: undefined, pullRequests: [136], unlinkedPullRequests: [136] };
+    const writer = { ...recording().writer, appendToPullRequestBody: () => Promise.resolve(false) };
+
+    assert.deepEqual(await applyAccepted(pr, { closes: { pullRequest: 136, issue: 104 } }, writer, ISSUES), ["PR #136: already Closes #104"]);
+  });
+
   it("says what a run that failed halfway wrote, and repeating it writes only the rest", async () => {
     const { writer, writes } = recording();
     const failing = { ...writer, comment: () => Promise.reject(new Error("HTTP 502")) };
@@ -114,6 +121,29 @@ describe("enrich: the repo written to", () => {
       await writer.appendToPullRequestBody(3, "Closes #1");
 
       assert.deepEqual(readFileSync(join(dir, "log"), "utf8").trim().split("\n"), ["o/other api -X", "o/other issue comment", "o/other pr view", "o/other pr edit"]);
+    } finally {
+      process.env["PATH"] = PATH;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("enrich: the Closes line", () => {
+  it("is added once: a description that has it is left alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "am-gh-"));
+    const { PATH } = process.env;
+    try {
+      writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$1 $2" >> "${join(dir, "log")}"\ncat "${join(dir, "body.json")}"\n`);
+      chmodSync(join(dir, "gh"), 0o755);
+      process.env["PATH"] = `${dir}${delimiter}${PATH ?? ""}`;
+      const append = (body: string) => {
+        writeFileSync(join(dir, "body.json"), JSON.stringify({ body }));
+        return ghWriter({ cwd: dir }).appendToPullRequestBody(3, "Closes #1");
+      };
+
+      assert.equal(await append("What it does.\r\n\r\nCloses #1\r\n"), false);
+      assert.equal(await append("Closes #12"), true);
+      assert.deepEqual(readFileSync(join(dir, "log"), "utf8").trim().split("\n"), ["pr view", "pr view", "pr edit"]);
     } finally {
       process.env["PATH"] = PATH;
       rmSync(dir, { recursive: true, force: true });

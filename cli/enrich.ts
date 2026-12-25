@@ -25,7 +25,7 @@ export interface EnrichContext {
   /** `caused-by:` lines already on its issue. */
   declaredCauses: number[];
   /** What reverts and blame found its fix regressed: the only causes a proposal may name. */
-  candidates: { ticket: string; pullRequest: number; how: "revert" | "blame" }[];
+  candidates: { ticket: string; /** The fix that shows it, not the cause's own PR. */ pullRequest: number; how: "revert" | "blame" }[];
   /** Its PRs that close no issue: candidates for a `Closes #N` line. */
   unlinkedPullRequests: number[];
   /** What a proposal may add. */
@@ -74,7 +74,8 @@ export interface Accepted {
 export interface GitHubWriter {
   addLabel(number: number, label: string): Promise<void>;
   comment(issue: number, body: string): Promise<void>;
-  appendToPullRequestBody(pullRequest: number, text: string): Promise<void>;
+  /** Adds `text` as a line of its own; false when the description already has it. */
+  appendToPullRequestBody(pullRequest: number, text: string): Promise<boolean>;
 }
 
 /**
@@ -122,12 +123,14 @@ export async function applyAccepted(context: EnrichContext, accepted: Accepted, 
       }
     }
     if (accepted.closes) {
-      await writer.appendToPullRequestBody(accepted.closes.pullRequest, `Closes #${String(accepted.closes.issue)}`);
-      lines.push(`PR #${String(accepted.closes.pullRequest)}: Closes #${String(accepted.closes.issue)}`);
+      const closes = `Closes #${String(accepted.closes.issue)}`;
+      const added = await writer.appendToPullRequestBody(accepted.closes.pullRequest, closes);
+      lines.push(`PR #${String(accepted.closes.pullRequest)}: ${added ? "" : "already "}${closes}`);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${message}\n${lines.length > 0 ? `Done before that:\n${lines.join("\n")}` : "Nothing was written."}`, { cause: error });
+    const done = lines.length > 0 ? ["Done before that:", ...lines] : ["Nothing was written."];
+    throw new Error([message, ...done].join("\n"), { cause: error });
   }
   if (lines.length === 0) lines.push("nothing accepted: nothing written");
   return lines;
@@ -153,9 +156,9 @@ export function ghWriter(options: { cwd: string; repo?: string | undefined }): G
     },
     async appendToPullRequestBody(pullRequest, text) {
       const body = (JSON.parse(await gh(["pr", "view", String(pullRequest), "--json", "body"])) as { body: string }).body;
-      // Added by a run that failed after it, or by hand.
-      if (body.split("\n").some((line) => line.trim() === text)) return;
+      if (body.split("\n").some((line) => line.trim() === text)) return false;
       await gh(["pr", "edit", String(pullRequest), "--body", `${body.trimEnd()}\n\n${text}\n`]);
+      return true;
     },
   };
 }

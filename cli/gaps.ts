@@ -290,7 +290,8 @@ export function findGaps({ work, data, config, checkout, inferred, blame }: GapI
   );
 
   // Tickets enrichment would help: no kind, a fix with a traced cause but no caused-by, a PR linked to no issue.
-  const declaredFor = new Set(data.regressions.map((bug) => bug.number));
+  // Labelled but naming no cause yet (by hand, or a run of enrich-apply that failed halfway) still lacks one.
+  const declaredFor = new Set(data.regressions.filter((bug) => bug.causedBy.length > 0).map((bug) => bug.number));
   const tracedFixes = new Set((work.inferredRegressions ?? []).flatMap(({ by }) => work.tickets.filter((ticket) => ticket.pullRequests.includes(by))));
   const enrichable = work.tickets.filter(
     (ticket) =>

@@ -28,7 +28,7 @@ describe("kind of change", () => {
   it("puts a ticket with no kind under unknown, and one with two kinds under neither, in a gap", () => {
     const tickets = [ticket("#1", ["kind:fix"]), ticket("#2", []), ticket("#3", ["kind:fix", "kind:docs"])];
     const byKind = sizeByKind(tickets);
-    const data = { actionRuns: [{ createdAt: new Date(), conclusion: "success" }], regressions: [{}] } as unknown as GitHubData;
+    const data = { actionRuns: [{ createdAt: new Date(), conclusion: "success" }], regressions: [{ causedBy: [] }] } as unknown as GitHubData;
     const gap = findGaps({ work: work(tickets), data, config: readConfig(tmpdir()), checkout: undefined }).find((g) => g.id === "conflicting-kinds");
 
     assert.ok(byKind);

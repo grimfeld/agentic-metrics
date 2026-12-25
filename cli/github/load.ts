@@ -434,7 +434,10 @@ export async function loadGitHub(source: GitHubSource): Promise<GitHubData> {
   return { repo, pullRequests, issues, regressions, workflowRuns, actionRuns, abandonedPullRequests };
 }
 
-/** `PullRequest.readyAt`. A PR first marked ready, not turned back to draft, opened as a draft. */
+/**
+ * `PullRequest.readyAt`. A PR opened as a draft when the first change is to
+ * ready: one opened ready can only change to draft first.
+ */
 function readyAt(pr: RawPullRequest): Date[] {
   const events = (pr.timelineItems?.nodes ?? [])
     .flatMap((event) => (event.createdAt ? [{ at: new Date(event.createdAt), draft: event.__typename === "ConvertToDraftEvent" }] : []))

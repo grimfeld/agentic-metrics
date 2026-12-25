@@ -38,8 +38,8 @@ function firstReview(pr: PullRequest): { ready: Date; at: Date } | undefined {
 
 /**
  * Rounds of review: the stretches between two pushes (each push timed by its
- * first CI run) holding a review by a person that requested changes or
- * commented. A PR with no CI run is one stretch.
+ * first CI run) holding a review (`peerReviews`) that requested changes
+ * or commented. A PR with no CI run is one stretch.
  */
 export function reviewRounds(pr: PullRequest, ci: Ci): number {
   const pushes = new Map<string, number>();
