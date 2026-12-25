@@ -42,8 +42,9 @@ function hook(time: string, event: Record<string, unknown>, env: Record<string, 
     input: JSON.stringify({ session_id: SESSION, cwd: repo, ...event }),
     encoding: "utf8",
     env: { PATH: process.env["PATH"] ?? "", CLAUDE_PROJECT_DIR: repo, AGENTIC_METRICS_NOW: at(time), XDG_CONFIG_HOME: configDir, ...env },
+    timeout: 10_000,
   });
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.equal(result.stderr, "");
   return result.stdout;
 }
@@ -159,14 +160,11 @@ describe("recorder: device id", () => {
 
   it("leaves the id out, and still adds the record, when the config folder can't be written", () => {
     rmSync(join(configDir, "agentic-metrics"), { recursive: true });
-    chmodSync(configDir, 0o500);
-    try {
-      const out = rewritten("18:00", 'git commit -m "x"');
-      assert.ok(record(out?.command));
-      assert.equal(record(out?.command)?.[8], undefined);
-    } finally {
-      chmodSync(configDir, 0o755);
-    }
+    // A file where the folder goes: unlike a read-only folder, it stops root too.
+    writeFileSync(join(configDir, "agentic-metrics"), "");
+    const out = rewritten("18:00", 'git commit -m "x"');
+    assert.ok(record(out?.command));
+    assert.equal(record(out?.command)?.[8], undefined);
   });
 });
 
@@ -306,4 +304,76 @@ describe("recorder: v2 tokens and skills", () => {
     assert.equal(record(out?.command)?.[9], "2");
     assert.doesNotMatch(out?.command ?? "", /secret-plan|grilling/);
   });
+});
+
+describe("recorder: reads the transcript only for a command it rewrites", () => {
+  const TOKENS = "claude-opus-5-5:100/10/30/0/5";
+  let binDir: string;
+  let gitLog: string;
+
+  /** A `git` first on the PATH that logs each call, so a test can tell whether the recorder ran it. */
+  const fakeGit = (version: string) => {
+    writeFileSync(join(binDir, "git"), `#!/bin/sh\necho "$@" >> "${gitLog}"\necho "git version ${version}"\n`, { mode: 0o755 });
+  };
+  beforeEach(() => {
+    binDir = join(configDir, "bin");
+    gitLog = join(configDir, "git.log");
+    mkdirSync(binDir);
+    fakeGit("2.43.0");
+  });
+  const path = () => ({ PATH: `${binDir}:${process.env["PATH"] ?? ""}` });
+
+  /** A transcript whose opening blocks: nobody writes to the FIFO, so a recorder that opens it times out. */
+  const unreadTranscript = () => {
+    const fifo = join(configDir, "session.jsonl");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    return fifo;
+  };
+
+  const untouched: [name: string, command: string][] = [
+    ["git status", "git status"],
+    ["git diff", "git diff HEAD~1 -- cli"],
+    ["a path containing git", "ls .git/hooks"],
+    ["a merge without a message", "git merge ticket-2"],
+    ["quoted text mentioning git commit", 'echo "then run git commit -m x"'],
+    ["a heredoc body mentioning git commit", "cat > notes.md <<'EOF'\ngit commit -m x\nEOF"],
+  ];
+  for (const [name, command] of untouched) {
+    it(`never opens it for ${name}`, () => {
+      assert.equal(hook("18:00", bash(command, { transcript_path: unreadTranscript() }), path()), "");
+      assert.equal(existsSync(gitLog), false, "git --version was run");
+    });
+  }
+
+  it("never opens it, and leaves the commit alone, when git is older than 2.32", () => {
+    fakeGit("2.31.9");
+    assert.equal(hook("18:00", bash('git commit -m "Fix"', { transcript_path: unreadTranscript() }), path()), "");
+    assert.equal(readFileSync(gitLog, "utf8"), "--version\n");
+  });
+
+  it("adds the record from git 2.32 on", () => {
+    fakeGit("2.32.0");
+    assert.match(hook("18:00", bash('git commit -m "Fix"'), path()), /git commit --trailer /);
+  });
+
+  const T2 = `Session-Record: v2 k=${recordKey(SESSION)} active=0 human=0 agents=0 started=2026-11-10T18:00:00Z d=${DEVICE} s=0 t=${TOKENS}`;
+  const added: [name: string, command: string, expected: string][] = [
+    ["a commit", 'git commit -m "Fix"', `git commit --trailer "${T2}" -m "Fix"`],
+    ["a merge with a message", 'git merge --no-ff ticket-2 -m "Merge ticket-2"', `git merge --no-ff ticket-2 -m "Merge ticket-2" -m "${T2}"`],
+    [
+      "a commit whose heredoc message mentions git commit",
+      "git commit -m \"$(cat <<'EOF'\nFix the hook\n\ngit commit is rewritten here\nEOF\n)\"",
+      `git commit --trailer "${T2}" -m "$(cat <<'EOF'\nFix the hook\n\ngit commit is rewritten here\nEOF\n)"`,
+    ],
+  ];
+  for (const [name, command, expected] of added) {
+    it(`writes the whole record, tokens included, on ${name}`, () => {
+      const transcript = join(configDir, "session.jsonl");
+      writeFileSync(transcript, JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 30, cache_read_input_tokens: 5 } } }));
+      const out = hook("18:00", bash(command, { transcript_path: transcript }), path());
+
+      assert.deepEqual(JSON.parse(out), { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { command: expected, description: "Commit" } } });
+      assert.equal(readFileSync(gitLog, "utf8"), "--version\n");
+    });
+  }
 });
