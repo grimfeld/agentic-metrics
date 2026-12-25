@@ -64,7 +64,7 @@ describe("regression timing", () => {
 describe("truncated PRs", () => {
   it("counts a PR with more than 100 commits or files in a gap", () => {
     const tickets = [ticket("#1", 1, [{ commitsComplete: false }]), ticket("#2", 1, [{ filesComplete: false }]), ticket("#3", 1, [{}])];
-    const data = { actionRuns: [{ createdAt: day(1), conclusion: "success" }], regressions: [{}] } as unknown as GitHubData;
+    const data = { actionRuns: [{ createdAt: day(1), conclusion: "success" }], regressions: [{ causedBy: [] }] } as unknown as GitHubData;
     const gap = findGaps({ work: work(tickets, []), data, config: readConfig(tmpdir()), checkout: undefined }).find((g) => g.id === "truncated-prs");
 
     assert.deepEqual(gap?.ticketIds, ["#1", "#2"]);

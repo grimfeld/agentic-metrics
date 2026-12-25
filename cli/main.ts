@@ -103,7 +103,9 @@ const USAGE = `Usage:
   agentic-metrics enrich-apply <N> [--kind k] [--caused-by M] [--closes PR:ISSUE]
       Write the accepted proposals for #N, and nothing else: a kind:<k> label,
       a "caused-by: #M" comment (M must be a cause tracing found), a
-      "Closes #ISSUE" line in an unlinked PR's description.
+      "Closes #ISSUE" line in an unlinked PR's description (ISSUE must be one
+      of the repo's). Refused, with nothing written, when any of it is not
+      valid or #N already has another kind:* label.
   agentic-metrics import-transcripts <folder> [--checkout dir] [--name clone-folder]... [--dry-run]
       Bring another device's Claude Code transcripts of this repo into this
       device's transcript cache, so that collect reads them. <folder> is that
@@ -295,6 +297,7 @@ async function enrichApplyCommand(args: string[], deps: Dependencies, stdout: (t
       closes: closes ? { pullRequest: Number(closes[1]), issue: Number(closes[2]) } : undefined,
     },
     deps.writer ?? ghWriter({ cwd: deps.cwd, repo: values.repo }),
+    new Set(data.issues.map((issue) => issue.number)),
   );
   stdout(`${lines.join("\n")}\n`);
 }

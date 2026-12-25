@@ -9,14 +9,14 @@ import { ciDuration } from "../../cli/metrics/ci-duration.ts";
 import { reviewRounds, reviewWait } from "../../cli/metrics/review-wait.ts";
 
 const at = (hour: number) => new Date(Date.UTC(2026, 9, 1, hour));
-const review = (hour: number, state: string, byBot = false) => ({ at: at(hour), state, byBot });
+const review = (hour: number, state: string, byBot = false, byAuthor = false) => ({ at: at(hour), state, byBot, byAuthor });
 
 function pr(number: number, extra: Partial<PullRequest> = {}): PullRequest {
   return { number, createdAt: at(0), mergedAt: at(40), headRefName: `b${String(number)}`, reviews: [], ...extra } as unknown as PullRequest;
 }
 
-const run = (sha: string, hour: number, minutes?: number): WorkflowRun =>
-  ({ id: hour, path: "check.yml", event: "pull_request", headBranch: "b1", headSha: sha, createdAt: at(hour), firstAttemptMs: minutes === undefined ? undefined : minutes * 60_000 }) as WorkflowRun;
+const run = (sha: string, hour: number, minutes?: number, firstAttemptConclusion = "success"): WorkflowRun =>
+  ({ id: hour, path: "check.yml", event: "pull_request", headBranch: "b1", headSha: sha, createdAt: at(hour), firstAttemptConclusion, firstAttemptMs: minutes === undefined ? undefined : minutes * 60_000 }) as WorkflowRun;
 
 function work(prs: PullRequest[], runs: WorkflowRun[] = []): LinkedWork {
   const tickets = prs.map((p) => ({ id: `PR #${String(p.number)}`, pullRequests: [p] }) as unknown as Ticket);
@@ -26,12 +26,32 @@ function work(prs: PullRequest[], runs: WorkflowRun[] = []): LinkedWork {
 
 describe("review wait", () => {
   it("starts a draft PR's wait when it was marked ready, and skips bots' reviews", () => {
-    const draft = pr(1, { readyForReviewAt: at(10), reviews: [review(5, "COMMENTED"), review(11, "COMMENTED", true), review(13, "APPROVED")] });
+    const draft = pr(1, { readyAt: [at(10)], reviews: [review(5, "COMMENTED"), review(11, "COMMENTED", true), review(13, "APPROVED")] });
     const value = reviewWait.compute(work([draft])).value;
     assert.notEqual(value, "unknown");
     if (value === "unknown") return;
 
     assert.deepEqual(value.perPullRequest, [{ pullRequest: 1, hours: 3, rounds: 1 }]);
+  });
+
+  it("keeps the review of a PR later turned back to draft, and times one after that from when it was ready again", () => {
+    const kept = pr(1, { readyAt: [at(0), at(20)], reviews: [review(1, "COMMENTED"), review(21, "APPROVED")] });
+    const later = pr(2, { readyAt: [at(0), at(20)], reviews: [review(22, "APPROVED")] });
+    const value = reviewWait.compute(work([kept, later])).value;
+    assert.ok(value !== "unknown");
+
+    assert.deepEqual(value.perPullRequest?.map((row) => row.hours), [1, 2]);
+  });
+
+  it("counts neither the author's own comments nor a review after the merge", () => {
+    const own = pr(1, { reviews: [review(1, "COMMENTED", false, true), review(4, "COMMENTED")] });
+    const after = pr(2, { reviews: [review(41, "CHANGES_REQUESTED")] });
+    const value = reviewWait.compute(work([own, after])).value;
+    assert.ok(value !== "unknown");
+
+    assert.deepEqual(value.perPullRequest, [{ pullRequest: 1, hours: 4, rounds: 1 }]);
+    assert.equal(value.unreviewed, 1);
+    assert.equal(reviewRounds(after, work([after]).ci), 0);
   });
 
   it("is unknown, not zero, for a PR never reviewed", () => {
@@ -57,6 +77,49 @@ describe("CI duration", () => {
 
     assert.deepEqual(value.perPullRequest, [{ pullRequest: 1, runs: 2, minutes: 10 }]);
     assert.equal(value.p50Minutes, 4);
+  });
+
+  it("counts a PR that delivers two tickets once", () => {
+    const shared = pr(1);
+    const linked = work([shared, shared], [run("a", 1, 10)]);
+    const { value, coverage } = ciDuration.compute(linked);
+    assert.ok(value !== "unknown");
+
+    assert.equal(value.runs, 1);
+    assert.equal(value.totalMinutes, 10);
+    assert.deepEqual(coverage, { tickets: 2, of: 2 });
+  });
+
+  it("leaves out runs that gave no result", () => {
+    const value = ciDuration.compute(work([pr(1)], [run("a", 1, 1, "cancelled"), run("b", 2, 0, "skipped"), run("c", 3, 10), run("d", 4, 12, "failure")])).value;
+    assert.ok(value !== "unknown");
+
+    assert.equal(value.runs, 2);
+    assert.equal(value.p50Minutes, 10);
+  });
+
+  it("reads who reviewed, and when a PR was ready, from its timeline", async () => {
+    const opened = "2026-10-01T00:00:00Z";
+    const events = (...list: [string, string][]) => ({ nodes: list.map(([__typename, createdAt]) => ({ __typename, createdAt })) });
+    const raw = (number: number, timelineItems: unknown) => ({
+      number, title: "", url: "", body: "", createdAt: opened, mergedAt: "2026-10-09T00:00:00Z", baseRefName: "main", headRefName: "b", author: { login: "ada" },
+      closingIssuesReferences: { nodes: [] }, timelineItems,
+      reviews: { nodes: [{ submittedAt: opened, state: "COMMENTED", author: { __typename: "User", login: "ada" } }, { submittedAt: opened, state: "APPROVED", author: { __typename: "User", login: "bob" } }] },
+    });
+    const page = (key: string, nodes: unknown[] = []) => [{ data: { repository: { [key]: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }];
+    const answers: Record<GitHubRequest, unknown> = {
+      repo: { full_name: "o/r", default_branch: "main", private: false, html_url: "" },
+      "pull-requests": page("pullRequests", [
+        raw(1, events()),
+        raw(2, events(["ReadyForReviewEvent", "2026-10-02T00:00:00Z"])),
+        raw(3, events(["ConvertToDraftEvent", "2026-10-02T00:00:00Z"], ["ReadyForReviewEvent", "2026-10-03T00:00:00Z"])),
+      ]),
+      "closed-pull-requests": page("pullRequests"), issues: page("issues"), regressions: page("issues"), "workflow-runs": [{ total_count: 0, workflow_runs: [] }],
+    };
+    const { pullRequests } = await loadGitHub({ read: (request) => Promise.resolve(answers[request]) });
+
+    assert.deepEqual(pullRequests.map((one) => one.readyAt?.map((date) => date.getUTCDate())), [[1], [2], [1, 3]]);
+    assert.deepEqual(pullRequests[0]?.reviews?.map((one) => one.byAuthor), [true, false]);
   });
 
   it("times a re-run by its first attempt, not its latest", async () => {

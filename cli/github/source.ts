@@ -69,19 +69,20 @@ query($owner: String!, $name: String!, $endCursor: String) {
         commits(first: 100) { totalCount nodes { commit { oid authoredDate messageHeadline messageBody additions deletions changedFilesIfAvailable parents(first: 10) { nodes { oid } } } } }
         labels(first: 20) { nodes { name } }
         files(first: 100) { totalCount nodes { path additions deletions } }
-        reviews(first: 100) { nodes { submittedAt state author { __typename } } }
-        timelineItems(first: 20, itemTypes: [READY_FOR_REVIEW_EVENT]) { nodes { __typename ... on ReadyForReviewEvent { createdAt } } }
+        reviews(first: 100) { nodes { submittedAt state author { __typename login } } }
+        timelineItems(first: 20, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) { nodes { __typename ... on ReadyForReviewEvent { createdAt } ... on ConvertToDraftEvent { createdAt } } }
       }
     }
   }
 }`;
 
 // PRs closed without merging: abandoned attempts. Read only for linking and
-// counting; their text never reaches the dataset.
+// counting; their text never reaches the dataset. Open PRs are read too, for a
+// reopened one to replace what the cache holds of it; `loadGitHub` drops them.
 const CLOSED_PULL_REQUESTS_QUERY = `
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(first: 50, after: $endCursor, states: [CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(first: 50, after: $endCursor, states: [CLOSED, OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number createdAt updatedAt closedAt baseRefName headRefName

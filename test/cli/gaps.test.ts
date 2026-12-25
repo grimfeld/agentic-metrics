@@ -215,7 +215,7 @@ describe("gaps: devices", () => {
 
   function devices(tickets: { id: string; sessions: Session[] }[], orchestration: Session[] = []) {
     const work = { tickets: tickets.map((ticket) => ({ ...ticket, pullRequests: [], batchCommits: [] })), transcripts: { sessions: 0, orchestration }, ci: { mainWorkflow: "check.yml" } } as unknown as LinkedWork;
-    const data = { actionRuns: [{ createdAt: new Date(), conclusion: "success" }], regressions: [{}] } as unknown as GitHubData;
+    const data = { actionRuns: [{ createdAt: new Date(), conclusion: "success" }], regressions: [{ causedBy: [] }] } as unknown as GitHubData;
     return findGaps({ work, data, config: readConfig(cwd), checkout: undefined }).filter((gap) => gap.id === "device-transcripts");
   }
 
@@ -252,7 +252,7 @@ describe("gaps: cloud sessions", () => {
 
   function cloud(tickets: unknown[], publish: "full" | "anonymized" = "full") {
     const work = { tickets, transcripts: { sessions: 0, orchestration: [] }, ci: { mainWorkflow: "check.yml" } } as unknown as LinkedWork;
-    const data = { actionRuns: [{ createdAt: new Date(), conclusion: "success" }], regressions: [{}] } as unknown as GitHubData;
+    const data = { actionRuns: [{ createdAt: new Date(), conclusion: "success" }], regressions: [{ causedBy: [] }] } as unknown as GitHubData;
     const gaps = findGaps({ work, data, config: readConfig(cwd), checkout: undefined });
     return (publish === "anonymized" ? anonymizeGaps(gaps) : gaps).find((gap) => gap.id === "cloud-sessions");
   }
@@ -294,6 +294,19 @@ describe("gaps: cloud sessions", () => {
 });
 
 describe("gaps: tickets to enrich", () => {
+  it("lists a traced fix until its issue names a cause, whether or not it is labelled a regression", () => {
+    const by = { commits: [], labels: ["kind:fix"], closes: [1], filesComplete: true };
+    const ticket = { id: "#1", issue: { number: 1, labelled: [], labels: [] }, sessions: [], pullRequests: [by], batchCommits: [] };
+    const listed = (causedBy: number[]) => {
+      const work = { tickets: [ticket], inferredRegressions: [{ by, cause: { id: "#2" }, how: "blame" }], transcripts: { sessions: 0, orchestration: [] }, ci: { mainWorkflow: "check.yml" } } as unknown as LinkedWork;
+      const data = { actionRuns: [], regressions: [{ number: 1, causedBy }] } as unknown as GitHubData;
+      return find(findGaps({ work, data, config: readConfig(cwd), checkout: undefined }), "enrichable")?.ticketIds;
+    };
+
+    assert.deepEqual(listed([]), ["#1"]);
+    assert.equal(listed([2]), undefined);
+  });
+
   it("lists each ticket enrichment would help, with its command", async () => {
     const gap = find(await gaps("lifeline"), "enrichable");
 
